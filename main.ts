@@ -33,7 +33,19 @@ import { createStrategy, DEFAULT_PARAMS, type Params } from './strategy.ts';
 // of the plateau measured for e3 (2.30-2.48 grade alike on
 // the dev tape; 2.55 falls off a cliff), so a later edit to
 // the strategy defaults cannot silently move the shipped
-// floor onto the edge.
-const PARAMS: Params = { ...DEFAULT_PARAMS, seedFloor: 2.4 };
+// floor onto the edge. The three e6 concentration changes
+// are pinned the same way, after the local grader reproduced
+// the shipped screen exactly with the dead lanes deleted
+// from strategy.ts (official-key net +87.386 SOL, 2,469
+// fills, 107 mints, two runs identical): waveExtra 0 kills
+// the second breadth wave, flowExit -3.5 exits dead flow,
+// guardTarget 21 keeps one trip of guardrail margin.
+const PARAMS: Params = {
+  ...DEFAULT_PARAMS,
+  seedFloor: 2.4,
+  waveExtra: 0,
+  flowExit: -3.5,
+  guardTarget: 21,
+};
 
 await runBot({ onBatch: createStrategy(PARAMS) });

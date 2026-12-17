@@ -33,8 +33,9 @@
 // slowed, bank fraction 0.25, reserve floor 12 SOL. Each
 // lost local dev net; the shipped three changes are the
 // combination that cut fills and mints while raising every
-// dev key. Pyramid, deployment, proof-cap, and smart-wallet
-// code inherited from e5 stays switched off by parameter.
+// dev key. The pyramid, deployment, proof-cap, and
+// smart-wallet lanes e5 shipped switched off are deleted
+// here, not carried: dead code earns no fills.
 //
 // Harness terms: 10 SOL paper capital, at most 5 open
 // positions, buys capped at 1% of real reserve per batch,
@@ -77,20 +78,6 @@ export interface Params {
   regimeEquity: number; regimeSlots: number; earlyBreadthTarget: number;
   earlyStopMult: number; earlySeedFrac: number; earlyAddVelMin: number;
   minBuyAmt: number; sellCapFrac: number; sellChunks: number;
-  pyramidMult: number; pyramidFlow: number; pyramidMark: number;
-  pyramidEvery: number; pyramidAddFrac: number; pyramidEquityMin: number;
-  pyramidDipMin: number; pyramidDipMax: number;
-  momOverride: number; laneExitCooldown: number; qualitySort: number;
-  proofCapFrac: number; proofMark: number;
-  deployLane: number; deployEquityMin: number; deployCapFrac: number;
-  deployRMin: number; deployRMax: number; deployTrades: number;
-  deployBuyers: number; deployFlow: number; deployRet200: number;
-  deployDipMin: number; deployDipMax: number; deployAge: number;
-  deployStopMult: number; deployBankMult: number;
-  deployTimeStop: number; deployPromoteMult: number;
-  deployMaxCommitted: number;
-  creatorSkipDud: number; creatorSkipMom: number;
-  smartBoost: number; smartMin: number; smartGate: number;
 }
 
 export const DEFAULT_PARAMS: Params = {
@@ -124,20 +111,6 @@ export const DEFAULT_PARAMS: Params = {
   regimeEquity: 21, regimeSlots: 33585, earlyBreadthTarget: 5,
   earlyStopMult: 0.66, earlySeedFrac: 0.36, earlyAddVelMin: -0.2,
   minBuyAmt: 0.03, sellCapFrac: 0.92, sellChunks: 6,
-  pyramidMult: 0, pyramidFlow: 5, pyramidMark: 2,
-  pyramidEvery: 100, pyramidAddFrac: 0.02, pyramidEquityMin: 15,
-  pyramidDipMin: 0.95, pyramidDipMax: 1.01,
-  momOverride: 0, laneExitCooldown: 1, qualitySort: 1,
-  proofCapFrac: 0, proofMark: 1.35,
-  deployLane: 0, deployEquityMin: 25, deployCapFrac: 0.12,
-  deployRMin: 12, deployRMax: 65, deployTrades: 40,
-  deployBuyers: 25, deployFlow: 4, deployRet200: 0.6,
-  deployDipMin: 0.78, deployDipMax: 0.97, deployAge: 6000,
-  deployStopMult: 0.72, deployBankMult: 1.3,
-  deployTimeStop: 500, deployPromoteMult: 1.6,
-  deployMaxCommitted: 3,
-  creatorSkipDud: 0, creatorSkipMom: 0,
-  smartBoost: 1, smartMin: 4, smartGate: 0,
 };
 
 const LAMPORTS = 1e9;
@@ -148,11 +121,9 @@ interface Track {
   bornSlot: number; launchPx: number; tradeCount: number; buyCount: number;
   buyers: Set<string>; flowSol: number; flowAtSlot: number;
   peakPx: number; lastTradeAt: number; enteredAt: number;
-  lastBuyAt: number; lastSkimAt: number; exitedAt: number; lastPyrAt: number;
+  lastBuyAt: number; lastSkimAt: number; exitedAt: number;
   heldBefore: boolean; lane: number; bestMarkMult: number;
   bankedRungs: Set<number>; conv: number;
-  creator: string; creatorPrior: number; peakReserve: number;
-  earlyBuyers: Set<string>;
   pxHist: { slot: number; price: number }[]; histStart: number;
 }
 
@@ -161,10 +132,8 @@ function freshTrack(slot: number): Track {
     bornSlot: slot, launchPx: 0, tradeCount: 0, buyCount: 0,
     buyers: new Set(), flowSol: 0, flowAtSlot: slot, peakPx: 0,
     lastTradeAt: slot, enteredAt: -1, lastBuyAt: NEVER,
-    lastSkimAt: NEVER, exitedAt: NEVER, lastPyrAt: NEVER, heldBefore: false, lane: 0,
+    lastSkimAt: NEVER, exitedAt: NEVER, heldBefore: false, lane: 0,
     bestMarkMult: 0, bankedRungs: new Set(), conv: 1,
-    creator: '', creatorPrior: -1, peakReserve: 0,
-    earlyBuyers: new Set(),
     pxHist: [], histStart: 0,
   };
 }
@@ -189,26 +158,6 @@ export function createStrategy(p: Params) {
   const roundTripped = new Set<string>();
   const guardTripped = new Set<string>();
   const snipTripped = new Set<string>();
-  const deployTripped = new Set<string>();
-  // Causal creator/smart-wallet memory, built only from events
-  // already seen: creatorPeak is the best real reserve any of a
-  // creator's mints has printed so far; walletBest is the best
-  // peak reserve of a mint that wallet bought while its reserve
-  // was under 10 SOL. On the dev tape a mint whose creator had
-  // launched before and never printed 10 SOL reserve peaked at
-  // 25+ only 1.8% of the time (first-time creators 11%), and a
-  // mint with 6+ early buyers who had early-bought a 25+ runner
-  // before peaked at 25+ 23% of the time (zero such buyers 7%).
-  const creatorPeak = new Map<string, number>();
-  const walletBest = new Map<string, { peak: number; mint: string }>();
-  const smartCount = (mint: string, t: Track): number => {
-    let n = 0;
-    for (const w of t.earlyBuyers) {
-      const b = walletBest.get(w);
-      if (b && b.peak >= 25 && b.mint !== mint) n++;
-    }
-    return n;
-  };
   let peakEquity = 10;
   let firstSlot = -1;
 
@@ -229,8 +178,6 @@ export function createStrategy(p: Params) {
       const t = track(e.mint, slot);
       if (e.event === 'CreateEvent') {
         t.bornSlot = slot;
-        t.creator = e.creator;
-        t.creatorPrior = creatorPeak.get(e.creator) ?? -1;
         const vt = Number(BigInt(e.virtual_token_reserves));
         t.launchPx = vt > 0 ? Number(BigInt(e.virtual_quote_reserves)) / vt : 0;
         continue;
@@ -245,18 +192,6 @@ export function createStrategy(p: Params) {
       t.tradeCount += 1;
       if (e.is_buy) { t.buyCount += 1; t.buyers.add(e.user); }
       t.lastTradeAt = slot;
-      const resNow = Number(BigInt(e.real_quote_reserves)) / LAMPORTS;
-      if (e.is_buy && resNow < 10) t.earlyBuyers.add(e.user);
-      if (resNow > t.peakReserve) {
-        t.peakReserve = resNow;
-        if (t.creator && resNow > (creatorPeak.get(t.creator) ?? 0)) {
-          creatorPeak.set(t.creator, resNow);
-        }
-        for (const w of t.earlyBuyers) {
-          const b = walletBest.get(w);
-          if (!b || resNow > b.peak) walletBest.set(w, { peak: resNow, mint: e.mint });
-        }
-      }
       const vt = Number(BigInt(e.virtual_token_reserves));
       const px = vt > 0 ? Number(BigInt(e.virtual_quote_reserves)) / vt : 0;
       if (px > t.peakPx) t.peakPx = px;
@@ -271,7 +206,6 @@ export function createStrategy(p: Params) {
         roundTripped.add(f.mint);
         if (tracks.get(f.mint)?.lane === 3) guardTripped.add(f.mint);
         if (tracks.get(f.mint)?.lane === 4) snipTripped.add(f.mint);
-        if (tracks.get(f.mint)?.lane === 5) deployTripped.add(f.mint);
       }
     }
 
@@ -362,9 +296,6 @@ export function createStrategy(p: Params) {
         const fl = flowAt(t);
         t.conv = Math.max(p.convFloor,
           Math.min(p.convCap, 1 + p.convictionK * (fl / 8 - 1)));
-        if (p.smartBoost !== 1 && smartCount(mint, t) >= p.smartMin) {
-          t.conv = Math.min(2.2, t.conv * p.smartBoost);
-        }
         t.enteredAt = slot;
         t.bestMarkMult = 0;
         t.bankedRungs.clear();
@@ -388,24 +319,11 @@ export function createStrategy(p: Params) {
       const reserve = reserveOf(mint);
       const flow = flowAt(t);
 
+      // A probe that proves itself joins the seed ladder, so
+      // its cost target compounds while the leg is live
+      // instead of banking small at the probe exit.
       if (t.lane === 3 && markMult >= p.guardPromoteMult) t.lane = 2;
       if (t.lane === 4 && markMult >= p.snipPromoteMult) t.lane = 2;
-      if (t.lane === 5 && markMult >= p.deployPromoteMult) t.lane = 2;
-      // Momentum override: a breadth/guard/sniper/deploy probe
-      // already sitting in a mint that now prints the momentum
-      // signal (violent 200-slot return, 8-15% under peak, real
-      // reserve and flow) is promoted to the momentum lane on
-      // the spot, so its cost target jumps to the seed/tier
-      // ladder while the leg is live. Without this the probe
-      // either banks small or exits and the reentry cooldown
-      // blocks the momentum lane for the whole move.
-      if (p.momOverride > 0 && t.lane !== 1 && t.lane !== 0 &&
-          reserve >= p.rMin && reserve <= p.rMax && flow >= p.flowMin &&
-          t.peakPx > 0 && price <= t.peakPx * p.dipMax &&
-          price >= t.peakPx * p.dipMin &&
-          lookbackReturn(t, slot, 200, price) >= p.ret200Min) {
-        t.lane = 1;
-      }
 
       const trailHit =
         t.bestMarkMult >= p.trailArmMult &&
@@ -419,11 +337,7 @@ export function createStrategy(p: Params) {
         (t.lane === 4 &&
           (markMult >= p.snipBankMult ||
             mark <= cost * p.snipStopMult ||
-            (t.enteredAt > 0 && slot - t.enteredAt > p.snipTimeStop))) ||
-        (t.lane === 5 &&
-          (markMult >= p.deployBankMult ||
-            mark <= cost * p.deployStopMult ||
-            (t.enteredAt > 0 && slot - t.enteredAt > p.deployTimeStop)));
+            (t.enteredAt > 0 && slot - t.enteredAt > p.snipTimeStop)));
       const shouldExit =
         laneExit ||
         mark <= cost * effStopMult ||
@@ -437,11 +351,7 @@ export function createStrategy(p: Params) {
       if (shouldExit) {
         if (!pendingSell.has(mint) && reserve >= p.dustExitSkip &&
             queueSell(mint, h.token_amount)) {
-          // A probe lane touching a mint must not start the
-          // momentum reentry cooldown: only momentum/seed exits
-          // cool the mint down (laneExitCooldown=1 restores the
-          // old every-lane cooldown).
-          if (p.laneExitCooldown > 0 || t.lane <= 2) t.exitedAt = slot;
+          t.exitedAt = slot;
           t.enteredAt = -1;
         }
         continue;
@@ -470,6 +380,10 @@ export function createStrategy(p: Params) {
         }
       }
 
+      // Cost target: equity fraction latched on the best mark
+      // so far, conviction-scaled while equity is small,
+      // capped at a fraction of the coin's real reserve so
+      // the exit stays sellable. Probe lanes stay small.
       let targetFrac = effSeedFrac;
       for (let i = 0; i < p.tierMarks.length; i++) {
         if (t.bestMarkMult >= p.tierMarks[i]!) targetFrac = p.tierFracs[i]!;
@@ -479,67 +393,38 @@ export function createStrategy(p: Params) {
       target *= 1 + (t.conv - 1) * fade;
       if (t.lane === 3) target = Math.min(target, Math.max(0.05, p.guardCapFrac * equity));
       if (t.lane === 4) target = Math.min(target, Math.max(0.03, p.snipCapFrac * equity));
-      if (t.lane === 5) target = Math.min(target, Math.max(0.05, p.deployCapFrac * equity));
-      // Proof cap: a seed/breadth position that has not yet
-      // printed proofMark stays a probe, so breadth can touch
-      // many mints without each one drawing a full seed target
-      // out of the compounding chain.
-      if (p.proofCapFrac > 0 && t.lane === 2 && t.bestMarkMult < p.proofMark) {
-        target = Math.min(target, Math.max(0.05, p.proofCapFrac * equity));
-      }
       target = Math.min(target, p.reserveCapMult * reserve);
       const inFlight = pendingBuySol.get(mint) ?? 0;
-      // Pyramid add: a proven runner (best mark >= pyramidMark,
-      // equity past pyramidEquityMin so the seed chain is already
-      // compounding) making a new high on strong flow may be
-      // added to past the normal 1.4x-average-cost add cap, up
-      // to pyramidMult times average cost, in small tranches
-      // spaced pyramidEvery slots apart. The normal add rule
-      // only averages into pullbacks, so a runner that never
-      // dips stops being built exactly when its tier target is
-      // largest; this is the compounding-into-strength leg.
-      const pyrAdd =
-        p.pyramidMult > 0 && equity >= p.pyramidEquityMin &&
-        t.bestMarkMult >= p.pyramidMark && avgPx > 0 &&
-        price <= avgPx * p.pyramidMult &&
-        t.peakPx > 0 && price >= t.peakPx * p.pyramidDipMin &&
-        price <= t.peakPx * p.pyramidDipMax && flow >= p.pyramidFlow;
-      const pyrOnly = pyrAdd && price > avgPx * p.addMaxMult;
+      // Adds only average into pullbacks with live flow:
+      // price at most addMaxMult times average cost, at
+      // least addDipMax of peak, decayed flow at addFlowMin.
+      // Buying strength into crowded reserves screened as
+      // giving the runner's profit back.
       if (
         cost + inFlight < target &&
         slot - t.lastBuyAt >= 1 &&
-        (!pyrOnly || slot - t.lastPyrAt >= p.pyramidEvery) &&
-        (flow >= p.addFlowMin || pyrAdd) &&
-        (!earlyRegime || pyrAdd || lookbackReturn(t, slot, 50, price) >= p.earlyAddVelMin) &&
-        (pyrAdd || avgPx === 0 || price <= avgPx * p.addMaxMult) &&
-        (pyrAdd || t.peakPx === 0 || price >= t.peakPx * p.addDipMax) &&
+        flow >= p.addFlowMin &&
+        (!earlyRegime || lookbackReturn(t, slot, 50, price) >= p.earlyAddVelMin) &&
+        (avgPx === 0 || price <= avgPx * p.addMaxMult) &&
+        (t.peakPx === 0 || price >= t.peakPx * p.addDipMax) &&
         free > equity * p.cashReserveFrac
       ) {
-        const wantAdd = pyrOnly
-          ? Math.min(target - cost - inFlight, p.pyramidAddFrac * equity)
-          : target - cost - inFlight;
-        if (queueBuy(mint, wantAdd) && pyrOnly) t.lastPyrAt = slot;
+        queueBuy(mint, target - cost - inFlight);
       }
     }
 
     const seen = new Set<string>();
     const candidates: { mint: string; score: number; lane: number }[] = [];
     let committedNonGuard = 0;
-    let committedDeploy = 0;
     for (const mint of committed) {
-      const l = tracks.get(mint)?.lane ?? 0;
-      if (l < 3) committedNonGuard++;
-      if (l === 5) committedDeploy++;
+      if ((tracks.get(mint)?.lane ?? 0) < 3) committedNonGuard++;
     }
-    // Quality inside a lane band: decayed flow and reserve, so
-    // the best probe candidate in the batch wins the slot
+    // Quality inside a lane band: decayed flow and reserve,
+    // so the best probe candidate in the batch wins the slot
     // instead of whichever mint traded first.
     const qual = (flow: number, reserve: number): number =>
-      p.qualitySort > 0
-        ? Math.min(0.4, Math.max(0, flow) / 40 + reserve / 400)
-        : 0;
-    const seedTrips =
-      roundTripped.size - guardTripped.size - snipTripped.size - deployTripped.size;
+      Math.min(0.4, Math.max(0, flow) / 40 + reserve / 400);
+    const seedTrips = roundTripped.size - guardTripped.size - snipTripped.size;
     for (const mint of tradedNow) {
       if (seen.has(mint) || committed.has(mint)) continue;
       seen.add(mint);
@@ -550,10 +435,7 @@ export function createStrategy(p: Params) {
       const price = priceOf(mint);
       const flow = flowAt(t);
       const ret200 = lookbackReturn(t, slot, 200, price);
-      const dudCreator =
-        t.creatorPrior >= 0 && t.creatorPrior < 10;
       const momentum =
-        !(p.creatorSkipMom > 0 && dudCreator) &&
         reserve >= p.rMin && reserve <= p.rMax &&
         t.tradeCount >= p.minTrades &&
         t.buyers.size >= p.minBuyers &&
@@ -570,9 +452,6 @@ export function createStrategy(p: Params) {
       } else if (
         seedTrips + committedNonGuard <
           effBreadthTarget + (equity >= p.waveEquity ? p.waveExtra : 0) &&
-        !(p.creatorSkipDud > 0 && dudCreator) &&
-        (p.smartGate <= 0 || smartCount(mint, t) >= p.smartGate ||
-          t.creatorPrior >= 10) &&
         !t.heldBefore &&
         reserve >= p.breadthRMin && reserve <= p.breadthRMax &&
         t.tradeCount >= p.breadthTrades &&
@@ -582,36 +461,8 @@ export function createStrategy(p: Params) {
       ) {
         candidates.push({ mint, score: -0.9 + qual(flow, reserve), lane: 2 });
       } else if (
-        // Deployment lane: equity has compounded far past what
-        // the seed ladder can deploy (buy cap is 1% of reserve
-        // per batch, adds stop at 1.4x average cost), so idle
-        // cash works a second set of already-proven mints:
-        // reserve 12-65 SOL, 40+ trades, 25+ buyers, strong
-        // decayed flow, up 60%+ over 200 slots, bought on a
-        // pullback. Capped target, banked at 1.3x, promoted to
-        // the seed ladder at 1.6x. Reentry allowed: a mint the
-        // momentum lane already harvested can be worked again
-        // once it re-proves flow, which is where the fills and
-        // mint count of the entries above the cutoff come from.
-        p.deployLane > 0 &&
-        equity >= p.deployEquityMin &&
-        committedDeploy < p.deployMaxCommitted &&
-        reserve >= p.deployRMin && reserve <= p.deployRMax &&
-        t.tradeCount >= p.deployTrades &&
-        t.buyers.size >= p.deployBuyers &&
-        flow >= p.deployFlow &&
-        ret200 >= p.deployRet200 &&
-        slot - t.bornSlot <= p.deployAge &&
-        t.peakPx > 0 &&
-        price <= t.peakPx * p.deployDipMax &&
-        price >= t.peakPx * p.deployDipMin &&
-        slot - t.exitedAt > 100
-      ) {
-        candidates.push({ mint, score: -1.7 + qual(flow, reserve), lane: 5 });
-      } else if (
         roundTripped.size + committed.size < p.guardTarget &&
         committed.size < p.guardSlots &&
-        !(p.creatorSkipDud > 0 && dudCreator) &&
         !t.heldBefore &&
         reserve >= p.guardRMin && reserve <= p.breadthRMax &&
         t.tradeCount >= p.guardTrades &&
@@ -642,7 +493,6 @@ export function createStrategy(p: Params) {
       const want =
         lane === 4 ? Math.max(0.03, p.snipCapFrac * equity)
         : lane === 3 ? Math.max(0.05, p.guardCapFrac * equity)
-        : lane === 5 ? Math.max(0.05, p.deployCapFrac * equity)
         : lane === 2 ? Math.max(0.05, p.breadthFrac * equity)
         : Math.max(p.seedFloor, effSeedFrac * brake * equity);
       queueBuy(cand.mint, want, lane);
